@@ -38,6 +38,10 @@ python -m google_maps_scraper "ramen near Shibuya" -o ramen.json --headful
 | `--headful` | Show the browser window | off |
 | `--timeout` | Per-operation timeout (seconds) | `30` |
 | `--scroll-pause` | Pause between feed scrolls (seconds) | `1.5` |
+| `--max-retries` | Navigation attempts before giving up on a page | `3` |
+| `--retry-backoff` | Exponential backoff base (seconds) between retries | `2.0` |
+| `--ignore-https-errors` | Ignore TLS errors (e.g. behind a proxy) | off |
+| `-v, --verbose` | Info-level logging (retries/warnings) to stderr | off |
 
 ### As a library
 
@@ -83,14 +87,36 @@ with GoogleMapsScraper() as scraper:
 - Keep request volume modest and the `--scroll-pause` reasonable to avoid being
   rate-limited or blocked.
 
+## Reliability
+
+Page loads are wrapped in a retry loop with exponential backoff
+(`--max-retries`, `--retry-backoff`), so transient navigation timeouts or
+network blips don't abort a whole run. Failed retries are logged (run with
+`-v` to see them) and the place is skipped rather than crashing the scrape.
+
+## Development
+
+```bash
+pip install -e ".[dev]"   # installs the package plus pytest
+pytest                    # run the test suite
+```
+
+The parsing logic lives in `parsing.py` as pure, Playwright-free functions, and
+the test suite drives the scraper with fake page objects (`tests/conftest.py`),
+so the full suite runs in well under a second without launching a browser.
+
 ## Project layout
 
 ```
 google_maps_scraper/
-├── __init__.py     # package exports
+├── __init__.py     # package exports (lazy scraper import)
 ├── __main__.py     # `python -m google_maps_scraper`
 ├── cli.py          # argparse command-line interface
 ├── models.py       # Place dataclass
-├── scraper.py      # Playwright-based scraper core
+├── parsing.py      # pure parsing helpers (no Playwright)
+├── scraper.py      # Playwright-based scraper core (with retry/backoff)
 └── export.py       # CSV / JSON writers
+
+tests/              # pytest suite driven by fake pages
+pyproject.toml      # packaging + console-script entry point
 ```

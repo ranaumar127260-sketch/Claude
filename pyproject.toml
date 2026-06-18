@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "google-maps-scraper"
+version = "0.1.0"
+description = "A Playwright-based web scraper for Google Maps business listings."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "google-maps-scraper contributors" }]
+keywords = ["google-maps", "scraper", "playwright", "web-scraping"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+]
+dependencies = ["playwright>=1.40.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+google-maps-scraper = "google_maps_scraper.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ranaumar127260-sketch/claude"
+
+[tool.setuptools.packages.find]
+include = ["google_maps_scraper*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

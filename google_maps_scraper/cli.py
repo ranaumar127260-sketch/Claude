@@ -7,6 +7,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 
 from .export import to_csv, to_json
@@ -55,17 +56,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ignore TLS certificate errors (useful behind an intercepting "
         "corporate proxy). Use with caution.",
     )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Navigation attempts before giving up on a page (default: 3).",
+    )
+    parser.add_argument(
+        "--retry-backoff",
+        type=float,
+        default=2.0,
+        help="Exponential backoff base, in seconds, between retries (default: 2.0).",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable info-level logging (retries, warnings) to stderr.",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
     with GoogleMapsScraper(
         headless=not args.headful,
         timeout=args.timeout,
         scroll_pause=args.scroll_pause,
         ignore_https_errors=args.ignore_https_errors,
+        max_retries=args.max_retries,
+        retry_backoff=args.retry_backoff,
     ) as scraper:
         places = []
         for place in scraper.iter_search(args.query, max_results=args.max_results):

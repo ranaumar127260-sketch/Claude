@@ -8,25 +8,24 @@ the detail panel.
 
 from __future__ import annotations
 
-import re
+import logging
 import time
 from typing import Iterator
 from urllib.parse import quote_plus
 
 from playwright.sync_api import (
+    Error as PlaywrightError,
     Page,
     TimeoutError as PlaywrightTimeoutError,
     sync_playwright,
 )
 
 from .models import Place
+from .parsing import parse_float, parse_latlng, parse_review_count, strip_label_prefix
 
 SEARCH_URL = "https://www.google.com/maps/search/{query}/?hl=en"
 
-# Regex to pull lat/lng out of a Google Maps place URL, e.g.
-# https://www.google.com/maps/place/.../@40.7,-73.9,17z/...
-_LATLNG_RE = re.compile(r"@(-?\d+\.\d+),(-?\d+\.\d+)")
-_REVIEWS_RE = re.compile(r"([\d,]+)")
+logger = logging.getLogger(__name__)
 
 
 class GoogleMapsScraper:
@@ -44,12 +43,16 @@ class GoogleMapsScraper:
         scroll_pause: float = 1.5,
         locale: str = "en-US",
         ignore_https_errors: bool = False,
+        max_retries: int = 3,
+        retry_backoff: float = 2.0,
     ) -> None:
         self.headless = headless
         self.timeout = timeout * 1000  # Playwright uses milliseconds
         self.scroll_pause = scroll_pause
         self.locale = locale
         self.ignore_https_errors = ignore_https_errors
+        self.max_retries = max(1, max_retries)
+        self.retry_backoff = retry_backoff
         self._pw = None
         self._browser = None
         self._context = None
@@ -103,7 +106,9 @@ class GoogleMapsScraper:
 
         page = self._context.new_page()
         try:
-            page.goto(SEARCH_URL.format(query=quote_plus(query)))
+            if not self._goto(page, SEARCH_URL.format(query=quote_plus(query))):
+                logger.error("Failed to load search page for %r", query)
+                return
             self._dismiss_consent(page)
 
             links = self._collect_result_links(page, max_results)
@@ -115,6 +120,30 @@ class GoogleMapsScraper:
             page.close()
 
     # -- internals -----------------------------------------------------------
+    def _goto(self, page: Page, url: str) -> bool:
+        """Navigate to `url`, retrying with exponential backoff on failure.
+
+        Returns True if navigation succeeded within `max_retries` attempts.
+        """
+        for attempt in range(self.max_retries):
+            try:
+                page.goto(url, wait_until="domcontentloaded")
+                return True
+            except (PlaywrightTimeoutError, PlaywrightError) as exc:
+                is_last = attempt == self.max_retries - 1
+                logger.warning(
+                    "Navigation to %s failed (attempt %d/%d): %s",
+                    url,
+                    attempt + 1,
+                    self.max_retries,
+                    exc,
+                )
+                if is_last:
+                    return False
+                # Exponential backoff: 1, backoff, backoff**2, ... seconds.
+                time.sleep(self.retry_backoff ** attempt)
+        return False
+
     def _dismiss_consent(self, page: Page) -> None:
         """Click through the EU cookie/consent interstitial if it appears."""
         selectors = [
@@ -179,14 +208,16 @@ class GoogleMapsScraper:
 
             stagnant_rounds = stagnant_rounds + 1 if len(seen) == before else 0
 
-        return seen
+        return seen[:max_results]
 
     def _scrape_place(self, page: Page, url: str) -> Place | None:
         """Open a place URL and parse its detail panel into a Place."""
+        if not self._goto(page, url):
+            return None
         try:
-            page.goto(url)
             page.wait_for_selector("h1", timeout=self.timeout)
         except PlaywrightTimeoutError:
+            logger.warning("Detail panel never appeared for %s", url)
             return None
 
         place = Place(url=page.url)
@@ -194,20 +225,13 @@ class GoogleMapsScraper:
         place.name = self._text(page, "h1")
 
         # Coordinates live in the URL after navigation.
-        match = _LATLNG_RE.search(page.url)
-        if match:
-            place.latitude = float(match.group(1))
-            place.longitude = float(match.group(2))
+        place.latitude, place.longitude = parse_latlng(page.url)
 
         # Rating and review count sit in the header region.
-        place.rating = self._float(self._attr(page, "div.F7nice span[aria-hidden='true']"))
-        reviews_label = self._attr(
-            page, "div.F7nice span[aria-label*='review']", attr="aria-label"
+        place.rating = parse_float(self._attr(page, "div.F7nice span[aria-hidden='true']"))
+        place.reviews = parse_review_count(
+            self._attr(page, "div.F7nice span[aria-label*='review']", attr="aria-label")
         )
-        if reviews_label:
-            m = _REVIEWS_RE.search(reviews_label)
-            if m:
-                place.reviews = int(m.group(1).replace(",", ""))
 
         # Category button next to the rating.
         place.category = self._text(page, "button[jsaction*='category']")
@@ -251,8 +275,7 @@ class GoogleMapsScraper:
         """Read an info row, preferring its aria-label which holds clean text."""
         aria = self._attr(page, selector, attr="aria-label")
         if aria:
-            # aria-labels look like "Address: 123 Main St" — strip the prefix.
-            return re.sub(rf"(?i)^{re.escape(label)}:\s*", "", aria).strip()
+            return strip_label_prefix(aria, label)
         return self._text(page, selector)
 
     @staticmethod
@@ -264,12 +287,3 @@ class GoogleMapsScraper:
         except Exception:
             pass
         return ""
-
-    @staticmethod
-    def _float(value: str) -> float | None:
-        if not value:
-            return None
-        try:
-            return float(value.replace(",", ".").strip())
-        except ValueError:
-            return None
