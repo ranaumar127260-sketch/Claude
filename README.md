@@ -1,12 +1,19 @@
-# Google Maps Scraper
+# Business Listing Scraper
 
-A Python web scraper that extracts business listings from Google Maps search
-results. Because Google Maps renders its content client-side, this tool drives a
-real headless Chromium browser via [Playwright](https://playwright.dev/python/)
-to load, scroll and parse the results feed.
+A Python web-scraping toolkit for **public business listings**. It drives a real
+headless Chromium browser via [Playwright](https://playwright.dev/python/) to
+load, scroll and parse JavaScript-rendered pages.
 
-For each place it collects: name, category, address, phone, website, rating,
-review count, plus code, latitude/longitude and the canonical Maps URL.
+**Sources**
+- **Google Maps** — name, category, address, phone, website, rating, review
+  count, plus code, latitude/longitude and the canonical Maps URL.
+- **Yelp** — business cards from search results (name, rating, reviews,
+  category, address, listing URL).
+- **Yellow Pages** — result cards (name, phone, address, category, website).
+
+**Contact extraction** — a website contact harvester (and standalone
+email/phone extractors) that pulls publicly listed emails and phone numbers
+from a business's own site to fill in details a directory doesn't expose.
 
 ## Installation
 
@@ -20,19 +27,23 @@ playwright install chromium      # one-time browser download
 ### Command line
 
 ```bash
-# Print results as JSON to stdout
+# Google Maps (default source) -> JSON to stdout
 python -m google_maps_scraper "coffee shops in Berlin" -n 30
 
-# Save to CSV
-python -m google_maps_scraper "dentists in Austin TX" -n 50 -o dentists.csv
+# Yelp, with a separate location
+python -m google_maps_scraper "plumbers" --source yelp --location "Austin, TX" -n 40
 
-# Save to JSON, with a visible browser window for debugging
-python -m google_maps_scraper "ramen near Shibuya" -o ramen.json --headful
+# Yellow Pages -> CSV, enriching each result with emails/phones from its website
+python -m google_maps_scraper "dentists" --source yellowpages --location 90210 \
+    --enrich-contacts -o dentists.csv
 ```
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `query` | Search query (positional) | — |
+| `query` | Search term (positional) | — |
+| `--source` | `maps`, `yelp`, or `yellowpages` | `maps` |
+| `--location` | Location for yelp/yellowpages | `""` |
+| `--enrich-contacts` | Visit each website to harvest public emails/phones | off |
 | `-n, --max-results` | Max places to scrape | `50` |
 | `-o, --output` | Output file (`.csv` or `.json`) | stdout JSON |
 | `--headful` | Show the browser window | off |
@@ -46,24 +57,28 @@ python -m google_maps_scraper "ramen near Shibuya" -o ramen.json --headful
 ### As a library
 
 ```python
-from google_maps_scraper import GoogleMapsScraper
+from google_maps_scraper import GoogleMapsScraper, YelpScraper, YellowPagesScraper
 from google_maps_scraper.export import to_csv
 
 with GoogleMapsScraper(headless=True) as scraper:
     places = scraper.search("bookshops in Lisbon", max_results=20)
 
-for place in places:
-    print(place.name, place.rating, place.address)
+with YelpScraper() as scraper:
+    places = scraper.search("plumbers", "Austin, TX", max_results=30)
 
-to_csv(places, "bookshops.csv")
+to_csv(places, "results.csv")
 ```
 
-`iter_search` yields results lazily if you want to process them as they arrive:
+Contact extraction works standalone or against a live site:
 
 ```python
-with GoogleMapsScraper() as scraper:
-    for place in scraper.iter_search("gyms in Denver", max_results=100):
-        print(place.name)
+from google_maps_scraper import extract_emails, extract_phones, ContactScraper
+
+extract_emails("Reach us at hello [at] acme [dot] com")  # -> ['hello@acme.com']
+
+with ContactScraper() as cs:
+    print(cs.fetch("https://example-business.com"))
+    # {'emails': [...], 'phones': [...]}
 ```
 
 ## How it works
@@ -75,16 +90,32 @@ with GoogleMapsScraper() as scraper:
 3. Opens each place and parses the detail panel (header, info rows) plus the
    coordinates embedded in the page URL.
 
+## Scope
+
+This toolkit targets **public business listings and the contact details
+businesses publish on their own websites**. It intentionally does **not**
+include scrapers for personal social-media profiles or group membership
+(Facebook profiles/groups, Instagram, etc.): those require circumventing login
+walls and collect personal data about individuals, which raises privacy and
+Terms-of-Service issues this project won't help with. For social platform data,
+use the official, consent-based APIs (e.g. the
+[Facebook Graph API](https://developers.facebook.com/docs/graph-api/) and
+[Instagram Graph API](https://developers.facebook.com/docs/instagram-platform)).
+
 ## Notes & limitations
 
-- **Use responsibly.** Scraping Google Maps may conflict with Google's Terms of
-  Service. This project is intended for educational and personal use. Respect
-  applicable laws, rate limits and robots policies, and prefer the official
-  [Google Places API](https://developers.google.com/maps/documentation/places/web-service/overview)
-  for production or commercial use.
-- Google frequently changes its markup. The CSS/aria selectors in
-  `scraper.py` may need updating over time.
-- Keep request volume modest and the `--scroll-pause` reasonable to avoid being
+- **Use responsibly.** Scraping Google Maps, Yelp or Yellow Pages may conflict
+  with their Terms of Service. This project is intended for educational and
+  personal use. Respect applicable laws, rate limits and robots policies, and
+  prefer official APIs — the
+  [Google Places API](https://developers.google.com/maps/documentation/places/web-service/overview),
+  [Yelp Fusion API](https://docs.developer.yelp.com/docs/fusion-intro) — for
+  production or commercial use.
+- When collecting emails/phone numbers, comply with anti-spam and privacy law
+  (GDPR, CAN-SPAM, etc.) before contacting anyone.
+- These sites change their markup frequently; the CSS selectors in
+  `scraper.py`, `yelp.py` and `yellowpages.py` may need updating over time.
+- Keep request volume modest and pauses reasonable to avoid being
   rate-limited or blocked.
 
 ## Reliability
@@ -109,14 +140,19 @@ so the full suite runs in well under a second without launching a browser.
 
 ```
 google_maps_scraper/
-├── __init__.py     # package exports (lazy scraper import)
-├── __main__.py     # `python -m google_maps_scraper`
-├── cli.py          # argparse command-line interface
-├── models.py       # Place dataclass
-├── parsing.py      # pure parsing helpers (no Playwright)
-├── scraper.py      # Playwright-based scraper core (with retry/backoff)
-└── export.py       # CSV / JSON writers
+├── __init__.py      # package exports (lazy scraper imports)
+├── __main__.py      # `python -m google_maps_scraper`
+├── cli.py           # argparse command-line interface (--source, --enrich-contacts)
+├── base.py          # BrowserScraper: shared Playwright lifecycle + retry/backoff
+├── models.py        # Place dataclass
+├── parsing.py       # pure parsing helpers (no Playwright)
+├── extractors.py    # pure email/phone extraction
+├── scraper.py       # Google Maps scraper
+├── yelp.py          # Yelp scraper
+├── yellowpages.py   # Yellow Pages scraper
+├── contacts.py      # ContactScraper: harvest emails/phones from a website
+└── export.py        # CSV / JSON writers
 
-tests/              # pytest suite driven by fake pages
-pyproject.toml      # packaging + console-script entry point
+tests/               # pytest suite driven by fake pages
+pyproject.toml       # packaging + console-script entry point
 ```

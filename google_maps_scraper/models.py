@@ -14,6 +14,7 @@ class Place:
     category: str = ""
     address: str = ""
     phone: str = ""
+    email: str = ""
     website: str = ""
     rating: float | None = None
     reviews: int | None = None
